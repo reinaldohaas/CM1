@@ -1461,6 +1461,16 @@ END SUBROUTINE MP_GRAUPEL
      REAL, DIMENSION(KMS:KME) ::  NMULTRG    ! ICE MULT DUE TO ACC RAIN BY GRAUPEL
      REAL, DIMENSION(KMS:KME) ::  QMULTG    ! CHANGE Q DUE TO ICE MULT DROPLETS/GRAUPEL
      REAL, DIMENSION(KMS:KME) ::  QMULTRG    ! CHANGE Q DUE TO ICE MULT RAIN/GRAUPEL
+! PHILLIPS ET AL. (2017) COLLISIONAL ICE-ICE BREAKUP
+     REAL, DIMENSION(KMS:KME) ::  NPHILLIPS  ! CHANGE N ICE FROM COLLISIONAL BREAKUP
+     REAL, DIMENSION(KMS:KME) ::  QPHILLIPS  ! CHANGE Q GRAUPEL FROM COLLISIONAL BREAKUP
+     REAL                     ::  G_PHILLIPS ! GAUSSIAN TEMPERATURE FUNCTION FOR BREAKUP
+! Parameters for Phillips 2017 (bulk form, calibrated for Toro subtropical)
+     REAL, PARAMETER :: KBREAKUP   = 5.0E4  ! m^3 kg^-2 s^-1
+     REAL, PARAMETER :: T_BKPEAK   = 258.15 ! K (-15 C) — peak efficiency
+     REAL, PARAMETER :: T_BKWIDTH  = 10.0   ! K — Gaussian half-width
+     REAL, PARAMETER :: T_BKMIN    = 238.15 ! K (-35 C) — cold cutoff
+     REAL, PARAMETER :: N_BKMAX    = 600.0  ! max fragments per m^3 per s
 
 ! TIME-VARYING ATMOSPHERIC PARAMETERS
 
@@ -2998,6 +3008,9 @@ END SUBROUTINE MP_GRAUPEL
 	    NSCNG(K) = 0.
  	    NGRACS(K) = 0.
 	    NSUBG(K) = 0.
+! PHILLIPS ET AL. (2017) BREAKUP — INITIALIZE
+            NPHILLIPS(K) = 0.
+            QPHILLIPS(K) = 0.
 
 !CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC
 ! CALCULATION OF MICROPHYSICAL PROCESS RATES
@@ -3402,6 +3415,34 @@ END SUBROUTINE MP_GRAUPEL
             END IF
             END IF
 !         END IF
+
+!........................................................................
+! COLLISIONAL ICE-ICE BREAKUP (Phillips et al. 2017, bulk parameterisation)
+! Secondary ice production via ice-graupel collision fragmentation.
+! Gaussian efficiency in T: peak at -15 C, active from -3 C to -35 C.
+! Reference: Phillips et al. (2017) J. Atmos. Sci., 74, 1705-1719.
+! Bulk form calibrated to Toro subtropical supercell (K_BREAKUP = 5e4).
+
+      IF (QI3D(K).GE.QSMALL .AND. QG3D(K).GE.QSMALL) THEN
+         IF (T3D(K).LT.270.15 .AND. T3D(K).GT.T_BKMIN) THEN
+
+!           Gaussian function of temperature (peak at -15 C)
+            G_PHILLIPS = EXP(-((T3D(K)-T_BKPEAK)**2)/(2.*T_BKWIDTH**2))
+
+!           Bulk fragmentation rate: proportional to qi * qg
+            NPHILLIPS(K) = KBREAKUP * QI3D(K) * QG3D(K) * G_PHILLIPS
+
+!           Limit to N_BKMAX fragments m^-3 s^-1
+            NPHILLIPS(K) = MIN(NPHILLIPS(K), N_BKMAX)
+
+!           Mass of fragments sourced from graupel (splinters ~5 micron radius)
+            QPHILLIPS(K) = NPHILLIPS(K) * MMULT
+
+!           Do not remove more than 5% of graupel mass per step
+            QPHILLIPS(K) = MIN(QPHILLIPS(K), 0.05*QG3D(K)/DT)
+
+         END IF
+      END IF
 
 !........................................................................
 ! CONVERSION OF RIMED CLOUD WATER ONTO SNOW TO GRAUPEL/HAIL
@@ -3974,7 +4015,13 @@ END SUBROUTINE MP_GRAUPEL
 
       NI3DTEN(K) = NI3DTEN(K)+                                      &
        (NNUCCC(K)-NPRCI(K)-NPRAI(K)+NMULTS(K)+NMULTG(K)+NMULTR(K)+NMULTRG(K)+ &
-               NNUCCD(K)-NIACR(K)-NIACRS(K))
+               NNUCCD(K)-NIACR(K)-NIACRS(K)+NPHILLIPS(K))           ! + Phillips 2017 SIP
+
+!     Remove fragment mass from graupel (Phillips 2017)
+      IF (IGRAUP.EQ.0) THEN
+        QG3DTEN(K) = QG3DTEN(K) - QPHILLIPS(K)
+        NG3DTEN(K) = NG3DTEN(K) - NPHILLIPS(K)
+      END IF
 
       NR3DTEN(K) = NR3DTEN(K)+(NPRC1(K)-NPRACS(K)-NNUCCR(K)      &
                    +NRAGG(K)-NIACR(K)-NIACRS(K)-NPRACG(K)-NGRACS(K))
